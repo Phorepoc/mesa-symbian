@@ -13,6 +13,9 @@ EXTEND = {
     "phgl": dict(
         arm_archives=[f".mesa-build/arm/{a}.a" for a in _COMMON + ("liblima", "libpanfrost_shared") + _REST],
         x32_archives=[f".mesa-build/x32/{a}.a" for a in _COMMON + ("libsvga", "libsvgadrm") + _REST],
+        # the 64-bit builds (the pdk takes <arch>_archives over x32_archives): the same two driver sets
+        arm64_archives=[f".mesa-build/arm64/{a}.a" for a in _COMMON + ("liblima", "libpanfrost_shared") + _REST],
+        x64_archives=[f".mesa-build/x64/{a}.a" for a in _COMMON + ("libsvga", "libsvgadrm") + _REST],
         # (-mno-popcnt: the 64-bit population count is a libgcc function)
         x32_sys_archives=["libgcc.a"]),
 }

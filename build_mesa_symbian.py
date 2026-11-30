@@ -19,10 +19,15 @@ Open C line (pdk tools/openc_cflags.py without --arm: build_mmp_x32's flags, an 
 the host gcc. Its driver set is softpipe (ARCHS below): the same EGL, winsys and window glue as the phone, no GPU
 yet. A hardware driver for a board is a name added to that table (and to build.sh's -Dgallium-drivers), not a fork.
 
+The 64-bit targets (arm64: the phone, softpipe + lima; x64: the PC boards, softpipe + svga) are the same line with
+openc_cflags.py --arch: the pdk's 64-bit compiler and machine options (-mcmodel=large -fno-pic: every data reference
+an absolute word the loader relocates). Open C's headers answer before the compiler's (its stddef.h holds wchar_t),
+and the euser headers of the pdk's LP64 view are left out like the kernel ones.
+
 Output: <build>/mesa-build/<arch>/<lib>.a (+ objects under <build>/mesa-build/<arch>/obj/). Logs per TU on failure:
 <build>/mesa-build/<arch>/err/.
 
-    python3 build_mesa_symbian.py [--arch arm|x32] [-j N] [--only <lib>[,<lib>]] [--keep-going]
+    python3 build_mesa_symbian.py [--arch arm|x32|arm64|x64] [-j N] [--only <lib>[,<lib>]] [--keep-going]
 """
 from __future__ import annotations
 
@@ -55,8 +60,8 @@ def _arch() -> str:
             a = sys.argv[i + 1]
         elif x.startswith("--arch="):
             a = x.split("=", 1)[1]
-    if a not in ("arm", "x32"):
-        raise SystemExit(f"build_mesa_symbian: unknown architecture {a!r} (arm, x32)")
+    if a not in ("arm", "x32", "arm64", "x64"):
+        raise SystemExit(f"build_mesa_symbian: unknown architecture {a!r} (arm, x32, arm64, x64)")
     return a
 
 
@@ -85,7 +90,10 @@ DRIVERS = {
     # channel (symbian/src/drm_symbian_vmw.c emulates the vmwgfx ioctls). Like lima: picked at run time when the VM has 3D, else softpipe.
     "svga": dict(libs=["libsvga", "libsvgadrm"], defs=["-DGALLIUM_SVGA"]),
 }
-ARCHS = {"arm": ["softpipe", "lima"], "x32": ["softpipe", "svga"]}
+# (arm64 / x64: the 64-bit (LP64) builds of the same boards -- the phone's Mali, the VM's SVGA)
+ARCHS = {"arm": ["softpipe", "lima"], "x32": ["softpipe", "svga"], "arm64": ["softpipe", "lima"], "x64": ["softpipe", "svga"]}
+LP64 = ARCH in ("arm64", "x64")
+X86 = ARCH in ("x32", "x64")
 DRV = ARCHS[ARCH]
 
 # the static libraries phgl.dll is made of
@@ -357,7 +365,7 @@ PATCH["libsvgadrm"] = {
 """)],
 }
 
-if ARCH == "x32":
+if X86:
     # x86 only: gallium's vertex translator JIT-compiles x86 code at run time (translate_sse.c over rtasm's executable
     # memory, rtasm_execmem.c: dropped above). A Symbian process has no memory it can both write and run, so the
     # generic C translator (translate_generic.c, what the ARM build uses) serves.
@@ -474,6 +482,11 @@ GLOBAL_DROP = {
 if ARCH == "arm":
     CC, CXX_, AR, TARGET_FLAGS = "arm-none-eabi-gcc", "arm-none-eabi-g++", "arm-none-eabi-ar", [
         "-march=armv7-a", "-mthumb", "-mfloat-abi=softfp", "-mfpu=vfpv3-d16"]
+elif ARCH == "arm64":
+    # the 64-bit builds: the pdk's own compilers (build_mmp_x32.py ARCHES) -- the AArch64 cross compiler, the host's -m64
+    CC, CXX_, AR, TARGET_FLAGS = "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-g++", "aarch64-linux-gnu-ar", []
+elif ARCH == "x64":
+    CC, CXX_, AR, TARGET_FLAGS = "gcc", "g++", "ar", ["-m64"]
 else:
     CC, CXX_, AR, TARGET_FLAGS = "gcc", "g++", "ar", ["-mx32"]
 
@@ -502,9 +515,12 @@ def base_flags_x32() -> list[str]:
     compiler's own va_list (ph_x32_prefix.h: libc.dll reads the System V one). Also dropped: -masm=intel (Mesa's inline
     asm is AT&T syntax) and -ffreestanding / -fno-builtin (Mesa wants the compiler's memcpy and friends inlined)."""
     ovr = os.path.join(PDK, "tools", "toolchain", "openc_posix")
+    gcc_inc = os.path.normpath(subprocess.run([CC, *TARGET_FLAGS, "-print-file-name=include"], check=True,
+                                              capture_output=True, text=True).stdout.strip())
     drop = {"-x", "c", "-march=armv5te", "-marm", "-mthumb-interwork", "-mfloat-abi=soft", "-DSYMCC_C_DRIVER", "-std=gnu11",
             "-fno-exceptions", "-fno-rtti", "-w", "-ffreestanding", "-fno-builtin", "-masm=intel", "-D__SOFTFP="}
-    out = subprocess.run([sys.executable, os.path.join(PDK, "tools", "openc_cflags.py"), "--exe"],
+    out = subprocess.run([sys.executable, os.path.join(PDK, "tools", "openc_cflags.py"), "--exe",
+                          *(["--arch", ARCH] if LP64 else [])],   # (LP64: the 64-bit line, -mcmodel=large -fno-pic)
                          check=True, capture_output=True, text=True).stdout.split("\n")
     out = [f for f in out if f and f not in drop]
     flags, late, i = ["-x", "c", "-std=gnu11"], [], 0
@@ -527,7 +543,11 @@ def base_flags_x32() -> list[str]:
             flags.append(f)
             continue
         q = p.replace("\\", "/")
-        if "/toolchain/" in q or "/kernel/eka/" in q or "/halservices/" in q:
+        if "/toolchain/" in q or "/kernel/eka/" in q or "/halservices/" in q or ("lp64-view" in q and "/eka/" in q):
+            continue    # (LP64: the kernel/euser headers come through the pdk's LP64 view)
+        if os.path.normpath(p) == gcc_inc:
+            # (the LP64 line names the compiler's own headers early: Open C's stddef.h ... must answer first -- its
+            # wchar_t is the -Dwchar_t one -- so they go last, below, as on x32)
             continue
         if q.endswith(("/stdapis", "/epoc32/include")) or "/stdapis/" in q:
             flags += ["-idirafter", p]
@@ -544,18 +564,18 @@ def base_flags_x32() -> list[str]:
                     "-fno-builtin-sin", "-fno-builtin-sinf", "-fno-builtin-cos", "-fno-builtin-cosf",
                     "-Wno-unknown-pragmas", "-Wno-attributes", "-Werror=implicit-function-declaration",
                     "-Werror=incompatible-pointer-types", "-Werror=int-conversion", "-Werror=return-type",
-                    # BLAKE3: x32 defines __x86_64__, so its dispatcher would call the SIMD kernels (assembly files
-                    # DROP leaves out); the portable ones serve
+                    # BLAKE3: x86 defines __x86_64__ (AArch64 __ARM_NEON), so its dispatcher would call the SIMD
+                    # kernels (assembly / NEON files DROP leaves out); the portable ones serve
                     "-DBLAKE3_NO_SSE2", "-DBLAKE3_NO_SSE41", "-DBLAKE3_NO_AVX2", "-DBLAKE3_NO_AVX512",
-                    "-include", os.path.join(PDK, "tools", "toolchain", "openc_posix", "pure", "ph_x32_prefix.h"),
-                    "-include", os.path.join(SHIM, "mesa_symbian.h"),
-                    "-idirafter", subprocess.run([CC, "-mx32", "-print-file-name=include"], check=True,
-                                                 capture_output=True, text=True).stdout.strip()]
+                    "-DBLAKE3_USE_NEON=0"] + \
+        ["-include", os.path.join(PDK, "tools", "toolchain", "openc_posix", "pure", "ph_x32_prefix.h"),
+         "-include", os.path.join(SHIM, "mesa_symbian.h"),
+         "-idirafter", gcc_inc]
 
 
 def base_flags() -> list[str]:
-    if ARCH == "x32":
-        return base_flags_x32()
+    if ARCH != "arm":
+        return base_flags_x32()     # (x32 and the LP64 arches: the "pure Open C" line)
     out = subprocess.run([sys.executable, os.path.join(PDK, "tools", "openc_cflags.py"), "--arm",
                           "--std=gnu11"], check=True, capture_output=True, text=True).stdout.split("\n")
     flags = []
