@@ -704,6 +704,19 @@ struct sym_egl_image {
 
 static _EGLDisplay *sym_the_disp;
 
+/* an EGLImage of the CURRENT context's display first: a process may initialise several GPU displays (WSERV: the GPU
+ * composer and the OpenVG renderer), and sym_the_disp is only the last one -- the composer's images then failed
+ * glEGLImageTargetTexture2DOES with GL_INVALID_VALUE and every frame went back to the CPU */
+static _EGLImage *
+sym_lookup_image(void *egl_image)
+{
+   _EGLContext *cur = _eglGetCurrentContext();
+   _EGLImage *i = cur && cur->Resource.Display ? _eglLookupImage((EGLImage)egl_image, cur->Resource.Display) : NULL;
+   if (!i && sym_the_disp)
+      i = _eglLookupImage((EGLImage)egl_image, sym_the_disp);
+   return i;
+}
+
 static _EGLImage *sym_create_sgimage_image(_EGLDisplay *disp, EGLClientBuffer rsgimage, const EGLint *attr_list);
 /* G8: eglCreateImageKHR(EGL_SYMBIAN_MEMORY_IMAGE_PH, (symgl_sgimage*)desc) -- a sampler / render-target image over memory
  * of this process that lies in a SHARED chunk (the composer's surface buffers), imported by address like an RSgImage */
@@ -823,14 +836,14 @@ static bool
 sym_validate_egl_image(struct pipe_frontend_screen *fscreen, void *egl_image)
 {
    (void)fscreen;
-   return sym_the_disp && _eglLookupImage((EGLImage)egl_image, sym_the_disp) != NULL;
+   return sym_lookup_image(egl_image) != NULL;
 }
 
 static bool
 sym_get_egl_image(struct pipe_frontend_screen *fscreen, void *egl_image, struct st_egl_image *out)
 {
    (void)fscreen;
-   _EGLImage *i = sym_the_disp ? _eglLookupImage((EGLImage)egl_image, sym_the_disp) : NULL;
+   _EGLImage *i = sym_lookup_image(egl_image);
    if (!i)
       return false;
    struct sym_egl_image *img = (struct sym_egl_image *)i;
