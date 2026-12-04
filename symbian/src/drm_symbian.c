@@ -158,6 +158,7 @@ drm_unlock(void)
 void (*sym_drm_sync_hook)(int before, uint32_t imports);
 static uint32_t pp_written_imports;      /* imports written by PP jobs since the last "after" */
 /* where a composition's time goes (every 300 PP jobs): the cache clean before, the job, the invalidate after */
+unsigned symgpu_fast_counter(void);
 static uint64_t pp_t_before, pp_t_wait, pp_t_after;   /* symgpu_fast_counter ticks (24 MHz) */
 static unsigned pp_t_jobs;
 
