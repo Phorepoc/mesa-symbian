@@ -157,6 +157,9 @@ drm_unlock(void)
  * invalidated megabytes it never touched: ~10 % of WSERV's GL worker while scrolling. As dma-buf: maintenance on use. */
 void (*sym_drm_sync_hook)(int before, uint32_t imports);
 static uint32_t pp_written_imports;      /* imports written by PP jobs since the last "after" */
+/* where a composition's time goes (every 300 PP jobs): the cache clean before, the job, the invalidate after */
+static int64_t pp_t_before, pp_t_wait, pp_t_after;
+static unsigned pp_t_jobs;
 
 /* a prime fd's bit in the hook's mask; -1 = not an import */
 int
@@ -171,14 +174,24 @@ pipe_finish(struct dev *d, int pipe, int poll)
 {
    if (d->submitted[pipe] == d->completed[pipe])
       return 0;
+   const int64_t t0 = os_time_get_nano();
    int r = symgpu_wait(d->m, pipe, poll);
    if (r == 1)
       return 1;
    d->completed[pipe] = d->submitted[pipe];
    if (pipe == LIMA_PIPE_PP) {
+      const int64_t t1 = os_time_get_nano();
       if (sym_drm_sync_hook && pp_written_imports)
          sym_drm_sync_hook(0, pp_written_imports);
       pp_written_imports = 0;
+      pp_t_wait += t1 - t0;
+      pp_t_after += os_time_get_nano() - t1;
+      if (++pp_t_jobs == 300) {
+         shimlog("[symdrm] 300 PP jobs: cache clean before %u us, GPU wait %u us, invalidate after %u us (each)",
+                 (unsigned)(pp_t_before / 300000), (unsigned)(pp_t_wait / 300000), (unsigned)(pp_t_after / 300000));
+         pp_t_jobs = 0;
+         pp_t_before = pp_t_wait = pp_t_after = 0;
+      }
    }
    if (r != 0 && d->errors++ < 8)
       shimlog("[symdrm] %s job #%u failed: %d", pipe ? "PP" : "GP", d->completed[pipe], r);
@@ -521,8 +534,11 @@ gem_submit(struct dev *d, struct drm_lima_gem_submit *req)
             written |= 1u << (b->import - 1);
       }
    }
-   if (pipe == LIMA_PIPE_PP && sym_drm_sync_hook && used)
+   if (pipe == LIMA_PIPE_PP && sym_drm_sync_hook && used) {
+      const int64_t t0 = os_time_get_nano();
       sym_drm_sync_hook(1, used);
+      pp_t_before += os_time_get_nano() - t0;
+   }
    int r = symgpu_submit(d->m, pipe, frame, words);
    if (r != 0) {
       shimlog("[symdrm] submit %s failed: %d", pipe ? "PP" : "GP", r);
