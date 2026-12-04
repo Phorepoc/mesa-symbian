@@ -11,6 +11,16 @@
 #ifndef MESA_SYMBIAN_H
 #define MESA_SYMBIAN_H
 
+/* A standard, pointer-sized NULL, before any Symbian header: e32def.h (#ifndef NULL) makes it a plain int 0, which a
+ * 64-bit build passes to a variadic function as 32 bits -- glsl builtin_builder::add_function then read the stale high
+ * half of its terminator slot as a signature pointer (phgl crash on the first shader). Symbian code keeps its own NULL. */
+#undef NULL
+#ifdef __cplusplus
+#define NULL __null
+#else
+#define NULL ((void *)0)
+#endif
+
 #define DETECT_OS_SYMBIAN 1
 #define DETECT_OS_POSIX 1
 
