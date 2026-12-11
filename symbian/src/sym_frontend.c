@@ -58,6 +58,8 @@ sym_window_slots_create(struct sym_buffer *buffer, unsigned width, unsigned heig
 {
    struct pipe_screen *screen = buffer->screen;
    sym_window_slots_destroy(buffer);
+   /* an alpha config gets an ARGB surface: the composer blends the window's per-pixel alpha */
+   symgl_window_alpha(buffer->native_window, util_format_has_alpha(buffer->visual.color_format));
    if (!symgl_window_surface(buffer->native_window, width, height, &buffer->surf))
       return false;
    if (buffer->fd >= 0) {
