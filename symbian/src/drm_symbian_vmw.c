@@ -47,6 +47,7 @@ struct bo {
 struct surf {
    int used;
    uint32_t bo;              /* the backup buffer handle, 0 = none */
+   uint32_t format, width, height, mips;   /* as created (an export carries them to the importer) */
 };
 
 struct ctx {
@@ -424,6 +425,10 @@ do_gb_surface_create(const struct drm_vmw_gb_surface_create_req *rq, uint32_t fl
    }
    s->used = 1;
    s->bo = bo;
+   s->format = rq->format;
+   s->width = rq->base_size.width;
+   s->height = rq->base_size.height;
+   s->mips = rq->mip_levels;
    if (bo)
       bo_of(bo)->refs++;   /* the surface's binding (the handle the create made, or the caller's, is the user's own reference) */
    rep->handle = sid;
@@ -432,6 +437,61 @@ do_gb_surface_create(const struct drm_vmw_gb_surface_create_req *rq, uint32_t fl
    rep->buffer_size = bo ? backup : 0;
    rep->buffer_map_handle = bo ? bo_of(bo)->off : 0;
    return 0;
+}
+
+/* DRM_VMW_GB_SURFACE_REF_EXT (vmwgfx_surface.c vmw_gb_surface_reference_ext_ioctl): here the "handle" is a share token (WINSYS_HANDLE_TYPE_SHARED;
+ * hildon-port.md 7.47), resolved through the kernel's share table. The surface stays the exporter's: it is already bound to its backup MOB in
+ * the exporter's pool, so the importer gets no buffer (buffer_handle invalid, the GPU-only use the import is for). Its UNREF lands outside this
+ * process's surface ids and destroys nothing (do_unref_surface). */
+static int
+do_gb_surface_ref(union drm_vmw_gb_surface_reference_ext_arg *a)
+{
+   const int token = a->req.sid;
+   uint32_t sid = 0, w = 0, h = 0, fmt = 0;
+   const int r = symvmw_surface_import(V.v, token, &sid, &w, &h, &fmt);
+   if (r != 0) {
+      vlog("svga: share token %d does not import (%d)", token, r);
+      return -ENOENT;
+   }
+   memset(&a->rep, 0, sizeof(a->rep));
+   a->rep.creq.base.svga3d_flags = SVGA3D_SURFACE_HINT_TEXTURE | SVGA3D_SURFACE_BIND_SHADER_RESOURCE;
+   a->rep.creq.base.format = (SVGA3dSurfaceFormat)fmt;
+   a->rep.creq.base.mip_levels = 1;
+   a->rep.creq.base.base_size.width = w;
+   a->rep.creq.base.base_size.height = h;
+   a->rep.creq.base.base_size.depth = 1;
+   a->rep.creq.base.array_size = 0;
+   a->rep.creq.base.buffer_handle = SVGA3D_INVALID_ID;
+   a->rep.crep.handle = sid;
+   a->rep.crep.backup_size = 0;
+   a->rep.crep.buffer_handle = SVGA3D_INVALID_ID;
+   a->rep.crep.buffer_map_handle = 0;
+   a->rep.crep.buffer_size = 0;
+   return 0;
+}
+
+/* an export of one of this process's surfaces (a single-level 2D one): the token another process imports */
+int
+sym_vmw_share_export(uint32_t sid, int *token)
+{
+   simple_mtx_lock(&vmw_mtx);
+   int r = -EINVAL;
+   if (V.v && sid >= V.info.surf_base && sid < V.info.surf_base + V.info.surf_count) {
+      const struct surf *s = &V.surfs[sid - V.info.surf_base];
+      if (s->used && s->mips == 1)
+         r = symvmw_surface_export(V.v, sid, s->width, s->height, s->format, token) == 0 ? 0 : -ENOMEM;
+   }
+   simple_mtx_unlock(&vmw_mtx);
+   return r;
+}
+
+void
+sym_vmw_share_unexport(int token)
+{
+   simple_mtx_lock(&vmw_mtx);
+   if (V.v)
+      symvmw_surface_unexport(V.v, token);
+   simple_mtx_unlock(&vmw_mtx);
 }
 
 static int
@@ -532,6 +592,8 @@ dispatch(unsigned long cmd, void *data, unsigned long size)
       return do_gb_surface_create(&rq.base, rq.svga3d_flags_upper_32_bits, rq.multisample_pattern, rq.quality_level,
                                   rq.buffer_byte_stride, &a->rep);
    }
+   case DRM_VMW_GB_SURFACE_REF_EXT:
+      return do_gb_surface_ref(data);
    case DRM_VMW_UNREF_SURFACE:
       return do_unref_surface(((struct drm_vmw_surface_arg *)data)->sid);
    case DRM_VMW_EXECBUF:

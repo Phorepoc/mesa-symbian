@@ -700,6 +700,8 @@ struct sym_egl_image {
    int fd;                      /* the Mali device */
    int prime_fd;                /* the chunk's import */
    int range;                   /* G6b: cache-sync registry slot (RSgImage images), -1 = none */
+   int svga_share;              /* 7.47: an SVGA share image (no chunk import) */
+   int own_token;               /* > 0: the token this image exported (unexported with it) */
 };
 
 static _EGLDisplay *sym_the_disp;
@@ -724,11 +726,114 @@ static _EGLImage *sym_create_sgimage_image(_EGLDisplay *disp, EGLClientBuffer rs
 static const EGLint sym_mem_attr_tag[] = {EGL_NONE};
 static int sym_range_add(int prime, uint32_t off, uint32_t size);
 
+#ifdef GALLIUM_SVGA
+/* 7.47: GPU surface sharing between processes on the SVGA3D device (hildon-port.md 7.43 / 7.47), OURS:
+ *   eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_SYMBIAN_SVGA_SHARE_PH, NULL, {EGL_WIDTH, w, EGL_HEIGHT, h,
+ *                     EGL_SYMBIAN_SHARE_TOKEN_PH, (EGLint)&token, EGL_NONE})
+ *     = a NEW BGRA8 2D texture (render target + sampler), exported through the kernel's share table; the token is written to *token
+ *       (x32: a pointer fits an EGLint). The creator binds it (glEGLImageTargetTexture2DOES) and draws or copies into it; the export
+ *       ends with the image.
+ *   eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_SYMBIAN_SVGA_SHARE_PH, (EGLClientBuffer)token, {EGL_WIDTH, w, EGL_HEIGHT, h, EGL_NONE})
+ *     = the shared texture in another process, for sampling (Mesa's own WINSYS_HANDLE_TYPE_SHARED import, vmw_drm_gb_surface_from_handle;
+ *       the token is resolved by the DRM_VMW_GB_SURFACE_REF_EXT emulation, drm_symbian_vmw.c).
+ * Ordering: one SVGA command queue, so the exporter's flushed draws precede the importer's later ones (glFlush before publishing). */
+#define EGL_SYMBIAN_SVGA_SHARE_PH 0x3FF2
+#define EGL_SYMBIAN_SHARE_TOKEN_PH 0x3FF3
+extern int sym_vmw_share_export(uint32_t sid, int *token);
+extern void sym_vmw_share_unexport(int token);
+
+static _EGLImage *
+sym_create_svga_share_image(_EGLDisplay *disp, EGLClientBuffer buffer, const EGLint *attr_list)
+{
+   struct sym_egl_display *dpy = sym_egl_display(disp);
+   struct pipe_screen *screen = dpy->disp->fscreen->screen;
+   const int token_in = (int)(intptr_t)buffer;
+   EGLint w = 0, h = 0;
+   int *token_out = NULL;
+   for (const EGLint *a = attr_list; a && *a != EGL_NONE; a += 2) {
+      if (a[0] == EGL_WIDTH) w = a[1];
+      else if (a[0] == EGL_HEIGHT) h = a[1];
+      else if (a[0] == EGL_SYMBIAN_SHARE_TOKEN_PH) token_out = (int *)(intptr_t)a[1];
+      else {
+         _eglError(EGL_BAD_PARAMETER, "eglCreateImageKHR(SVGA share): unknown attribute");
+         return NULL;
+      }
+   }
+   struct pipe_resource templat;
+   memset(&templat, 0, sizeof(templat));
+   templat.target = PIPE_TEXTURE_2D;
+   templat.format = PIPE_FORMAT_B8G8R8A8_UNORM;
+   templat.depth0 = 1;
+   templat.array_size = 1;
+   struct pipe_resource *tex = NULL;
+   int own = 0;
+   if (!token_in) {
+      if (w <= 0 || h <= 0 || !token_out) {
+         _eglError(EGL_BAD_PARAMETER, "eglCreateImageKHR(SVGA share): an export needs EGL_WIDTH, EGL_HEIGHT and the token address");
+         return NULL;
+      }
+      templat.width0 = w;
+      templat.height0 = h;
+      templat.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET | PIPE_BIND_SHARED;
+      tex = screen->resource_create(screen, &templat);
+      struct winsys_handle wh;
+      memset(&wh, 0, sizeof(wh));
+      wh.type = WINSYS_HANDLE_TYPE_SHARED;
+      if (!tex || !screen->resource_get_handle(screen, NULL, tex, &wh, 0) || sym_vmw_share_export(wh.handle, &own) != 0) {
+         pipe_resource_reference(&tex, NULL);
+         _eglError(EGL_BAD_ALLOC, "eglCreateImageKHR(SVGA share): the texture cannot be created or exported");
+         return NULL;
+      }
+      *token_out = own;
+   } else {
+      if (w <= 0 || h <= 0) {   /* svga_texture_from_handle takes the size from the template */
+         _eglError(EGL_BAD_PARAMETER, "eglCreateImageKHR(SVGA share): an import needs EGL_WIDTH and EGL_HEIGHT (the exported size)");
+         return NULL;
+      }
+      templat.width0 = w;
+      templat.height0 = h;
+      templat.bind = PIPE_BIND_SAMPLER_VIEW;
+      struct winsys_handle wh;
+      memset(&wh, 0, sizeof(wh));
+      wh.type = WINSYS_HANDLE_TYPE_SHARED;
+      wh.handle = token_in;
+      wh.modifier = DRM_FORMAT_MOD_INVALID;
+      tex = screen->resource_from_handle(screen, &templat, &wh, 0);
+      if (!tex) {
+         _eglError(EGL_BAD_PARAMETER, "eglCreateImageKHR(SVGA share): the token does not import");
+         return NULL;
+      }
+   }
+   struct sym_egl_image *img = calloc(1, sizeof(*img));
+   if (!img) {
+      if (own > 0)
+         sym_vmw_share_unexport(own);
+      pipe_resource_reference(&tex, NULL);
+      _eglError(EGL_BAD_ALLOC, "eglCreateImageKHR");
+      return NULL;
+   }
+   _eglInitImage(&img->base, disp);
+   img->tex = tex;
+   img->format = tex->format;
+   img->internalformat = 0x8058; /* GL_RGBA8 */
+   img->fd = -1;
+   img->prime_fd = -1;
+   img->range = -1;
+   img->svga_share = 1;
+   img->own_token = own;
+   return &img->base;
+}
+#endif
+
 static _EGLImage *
 sym_create_image(_EGLDisplay *disp, _EGLContext *ctx, EGLenum target, EGLClientBuffer buffer, const EGLint *attr_list)
 {
    struct sym_egl_display *dpy = sym_egl_display(disp);
    (void)ctx;
+#ifdef GALLIUM_SVGA
+   if (target == EGL_SYMBIAN_SVGA_SHARE_PH && dpy && dpy->vmw_fd >= 0)
+      return sym_create_svga_share_image(disp, buffer, attr_list);
+#endif
    if (target == EGL_NATIVE_PIXMAP_KHR && dpy && dpy->fd >= 0)
       return sym_create_sgimage_image(disp, buffer, attr_list);
    if (target == EGL_SYMBIAN_MEMORY_IMAGE_PH && dpy && dpy->fd >= 0)
@@ -825,6 +930,15 @@ sym_destroy_image(_EGLDisplay *disp, _EGLImage *image)
 {
    struct sym_egl_image *img = (struct sym_egl_image *)image;
    (void)disp;
+#ifdef GALLIUM_SVGA
+   if (img->svga_share) {
+      if (img->own_token > 0)
+         sym_vmw_share_unexport(img->own_token);   /* importers' references go when their own images do */
+      pipe_resource_reference(&img->tex, NULL);
+      free(img);
+      return EGL_TRUE;
+   }
+#endif
    sym_range_remove(img->range);
    pipe_resource_reference(&img->tex, NULL);    /* both planes */
    sym_drm_unimport(img->fd, img->prime_fd);
@@ -1262,6 +1376,14 @@ sym_initialize(_EGLDisplay *disp)
       dpy->disp->fscreen->validate_egl_image = sym_validate_egl_image;
       sym_the_disp = disp;
    }
+#ifdef GALLIUM_SVGA
+   if (dpy->fd < 0 && dpy->vmw_fd >= 0) {   /* 7.47: SVGA share images (EGL_SYMBIAN_SVGA_SHARE_PH) */
+      disp->Extensions.KHR_image_base = EGL_TRUE;
+      dpy->disp->fscreen->get_egl_image = sym_get_egl_image;
+      dpy->disp->fscreen->validate_egl_image = sym_validate_egl_image;
+      sym_the_disp = disp;
+   }
+#endif
 
    sym_add_config(disp, 1, 0, 0);    /* XRGB8888 + D24S8: the composition-friendly default */
    sym_add_config(disp, 2, 8, 0);    /* ARGB8888 + D24S8 */
