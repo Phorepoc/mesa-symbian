@@ -365,6 +365,22 @@ PATCH["libsvgadrm"] = {
 """)],
 }
 
+# svga_context_create's error path (cleanup:) guards each uploader but calls svga_texture_transfer_map_upload_destroy, which
+# destroys svga->tex_upload unconditionally; a context that fails before that uploader exists (a buffer the kernel cannot
+# define) then dereferences NULL in upload_unmap_internal instead of returning the failure.
+# An upstream bug, not a backport: Mesa main 78fd465c (2026-11-09) still has the unguarded call, and u_upload_destroy
+# does not accept NULL. Kept minimal; to report upstream.
+PATCH["libsvga"] = {
+    "svga_resource_texture.c": [
+        ("""svga_texture_transfer_map_upload_destroy(struct svga_context *svga)
+{
+   u_upload_destroy(svga->tex_upload);""",
+         """svga_texture_transfer_map_upload_destroy(struct svga_context *svga)
+{
+   if (svga->tex_upload)   /* OURS (Symbian): the context's error path calls this before the uploader exists */
+      u_upload_destroy(svga->tex_upload);""")],
+}
+
 if X86:
     # x86 only: gallium's vertex translator JIT-compiles x86 code at run time (translate_sse.c over rtasm's executable
     # memory, rtasm_execmem.c: dropped above). A Symbian process has no memory it can both write and run, so the
