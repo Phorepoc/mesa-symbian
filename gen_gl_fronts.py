@@ -132,8 +132,9 @@ def mesa_names(header: str) -> set[str]:
     return names
 
 
+# the fronts are files of core (os/src/phgl/gen/): they carry core's licence, not this repository's
 FRONT_HEAD = """// Copyright The Phorepoc Authors
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
 
 // {out} -- GENERATED (gen_gl_fronts.py) from {deffile} -- do not edit.
 // {dll}: the frozen Symbian ABI front over phgl.dll (Mesa). Every function resolves its backend entry once (ordinal
@@ -206,6 +207,14 @@ def gen_front(api: str, dll: str, protos: dict, ordinals: dict[str, int], out_na
         # TRACE (Let's Golf 2, 2026-10-27): every GLES2 call's first uses + any GL error pending on entry (PhglTraceCall)
         if dll == "libGLESv2.dll" and name != "glGetError":
             trace += f"\tPhglTraceCall(\"{name}\");\n"
+        # GLSL ES 1.00 has no default float precision in a fragment shader and Mesa rejects a shader that declares none;
+        # the phone-era drivers accepted them (Pottery drew only its UI). PhglFragmentPrecision (core, phgl_front.cpp)
+        # returns the source with a precision statement added, or NULL when there is nothing to add. This hook was a
+        # hand edit in core's copy (hence its comment); every arm build regenerated the file without it.
+        if dll == "libGLESv2.dll" and name == "glShaderSource":
+            body = ("if (char* fixed = PhglFragmentPrecision(shader, count, string, length))\t// hand edit: see PhglFragmentPrecision\n"
+                    "\t\t{\n\t\tconst char* one = fixed;\n\t\tf(shader, 1, &one, NULL);\n\t\tUser::Free(fixed);\n\t\treturn;\n\t\t}\n"
+                    f"\t{call};")
         if name == "eglQuerySurface":
             body = (f"EGLBoolean r = {call};\n\tstatic TInt traced;\n\tif (traced < 16 && value)\n"
                     f"\t\t{{ ++traced; RDebug::Printf(\"PH: {dll} eglQuerySurface(0x%x) -> %d (r=%d)\", (TInt)attribute, "
