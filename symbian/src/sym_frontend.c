@@ -250,7 +250,9 @@ struct sym_prof sym_prof;
 int sym_scanout_capable;
 unsigned sym_vmw_prof_cbs, sym_vmw_prof_us, sym_vmw_prof_bytes, sym_vmw_prof_ioctls, sym_vmw_prof_ioctl_us, sym_vmw_prof_objs, sym_vmw_prof_obj_us;
 
-/* the copy fallback: read the back buffer through a transfer and blit it into the window */
+/* the copy fallback: read the back buffer through a transfer and copy it into the next buffer of the window's surface. The surface is opened at
+   the first copy (a scanned-out window needs none). The window server keeps no drawing from outside a redraw, so the blit into the window is only
+   for a system without surfaces. */
 static void
 sym_present_copy(struct sym_buffer *buffer, struct pipe_context *pipe)
 {
@@ -263,7 +265,16 @@ sym_present_copy(struct sym_buffer *buffer, struct pipe_context *pipe)
    unsigned t1 = symgl_now_us();
    if (!map)
       return;
-   symgl_window_present_pixels(buffer->native_window, map, transfer->stride, buffer->width, buffer->height);
+   symgl_window_alpha(buffer->native_window, util_format_has_alpha(buffer->visual.color_format));
+   if (symgl_window_surface(buffer->native_window, buffer->width, buffer->height, &buffer->surf)) {
+      const int cur = symgl_window_acquire(buffer->native_window);
+      char *dst = (char *)buffer->surf.base + buffer->surf.offset[cur];
+      for (unsigned y = 0; y < buffer->height; y++)
+         memcpy(dst + (size_t)y * buffer->surf.stride, (const char *)map + (size_t)y * transfer->stride, (size_t)buffer->width * 4);
+      symgl_window_present(buffer->native_window, cur);
+   } else {
+      symgl_window_present_pixels(buffer->native_window, map, transfer->stride, buffer->width, buffer->height);
+   }
    unsigned t2 = symgl_now_us();
    pipe_texture_unmap(pipe, transfer);
    sym_prof.map += SYM_DUS(t0, t1);
