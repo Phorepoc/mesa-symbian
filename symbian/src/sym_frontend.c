@@ -58,6 +58,10 @@ sym_window_slots_create(struct sym_buffer *buffer, unsigned width, unsigned heig
 {
    struct pipe_screen *screen = buffer->screen;
    sym_window_slots_destroy(buffer);
+   /* the surface's buffers are system memory: a driver that can neither import them (no DRM fd) nor draw into them (svga: no
+      resource_create_front) renders into its own texture, and the present copies it or scans it out */
+   if (buffer->fd < 0 && !screen->resource_create_front)
+      return false;
    /* an alpha config gets an ARGB surface: the composer blends the window's per-pixel alpha */
    symgl_window_alpha(buffer->native_window, util_format_has_alpha(buffer->visual.color_format));
    if (!symgl_window_surface(buffer->native_window, width, height, &buffer->surf))
