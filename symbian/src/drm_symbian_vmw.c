@@ -815,6 +815,7 @@ sym_vmw_scanout_present(uint32_t sid, unsigned w, unsigned h)
       r = -EBUSY;
    } else {
       struct cmdw c;
+      bool taken = false;
       cmd_begin(&c);
       if (scanout.sid != sid || scanout.w != w || scanout.h != h) {
          if (scanout.sid)
@@ -834,7 +835,7 @@ sym_vmw_scanout_present(uint32_t sid, unsigned w, unsigned h)
          scanout.sid = sid;
          scanout.w = w;
          scanout.h = h;
-         vlog("svga: scan-out takeover: surface %u as the %ux%u screen target", sid, w, h);
+         taken = true;
       }
       SVGA3dCmdUpdateGBScreenTarget *u = cmd_add(&c, SVGA_3D_CMD_UPDATE_GB_SCREENTARGET, sizeof(*u));
       memset(u, 0, sizeof(*u));
@@ -845,6 +846,16 @@ sym_vmw_scanout_present(uint32_t sid, unsigned w, unsigned h)
       if (r != 0) {
          symvmw_scanout(V.v, 0);
          scanout.sid = 0;
+      } else if (taken && symvmw_scanout(V.v, 2) != 1) {
+         /* the window server drew something after the announcement and before the commands above ran: the display driver took down a screen target
+            that was not there yet, and nobody would take down this one. The display would stand still on this frame */
+         symvmw_scanout(V.v, 1);
+         scanout_destroy_locked();
+         symvmw_scanout(V.v, 0);   /* (the framebuffer is shown again) */
+         r = -EBUSY;
+         vlog("svga: scan-out takeover: surface %u taken back at once", sid);
+      } else if (taken) {
+         vlog("svga: scan-out takeover: surface %u as the %ux%u screen target", sid, w, h);
       }
    }
    simple_mtx_unlock(&vmw_mtx);
