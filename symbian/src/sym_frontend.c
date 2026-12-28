@@ -237,6 +237,8 @@ sym_create_st_framebuffer(struct sym_display *display, const struct st_visual *v
 void
 sym_destroy_st_framebuffer(struct sym_buffer *buffer)
 {
+   /* every context that drew into the window keeps its buffers until it hears that the drawable is gone (at its next make-current) */
+   st_api_destroy_drawable(&buffer->base);
    for (unsigned i = 0; i < ST_ATTACHMENT_COUNT; i++)
       pipe_resource_reference(&buffer->textures[i], NULL);
    pipe_resource_reference(&buffer->pixmap_res, NULL);
