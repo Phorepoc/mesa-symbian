@@ -739,21 +739,23 @@ static int sym_range_add(int prime, uint32_t off, uint32_t size);
  * Ordering: one SVGA command queue, so the exporter's flushed draws precede the importer's later ones (glFlush before publishing). */
 #define EGL_SYMBIAN_SVGA_SHARE_PH 0x3FF2
 #define EGL_SYMBIAN_SHARE_TOKEN_PH 0x3FF3
+/* The same export with the address in the buffer argument, which is as wide as a pointer (an attribute is not, on 64 bit):
+ *   eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_SYMBIAN_SVGA_EXPORT_PH, (EGLClientBuffer)&token, {EGL_WIDTH, w, EGL_HEIGHT, h, EGL_NONE}) */
+#define EGL_SYMBIAN_SVGA_EXPORT_PH 0x3FF4
 extern int sym_vmw_share_export(uint32_t sid, int *token);
 extern void sym_vmw_share_unexport(int token);
 
 static _EGLImage *
-sym_create_svga_share_image(_EGLDisplay *disp, EGLClientBuffer buffer, const EGLint *attr_list)
+sym_create_svga_share_image(_EGLDisplay *disp, EGLClientBuffer buffer, int *token_out, const EGLint *attr_list)
 {
    struct sym_egl_display *dpy = sym_egl_display(disp);
    struct pipe_screen *screen = dpy->disp->fscreen->screen;
    const int token_in = (int)(intptr_t)buffer;
    EGLint w = 0, h = 0;
-   int *token_out = NULL;
    for (const EGLint *a = attr_list; a && *a != EGL_NONE; a += 2) {
       if (a[0] == EGL_WIDTH) w = a[1];
       else if (a[0] == EGL_HEIGHT) h = a[1];
-      else if (a[0] == EGL_SYMBIAN_SHARE_TOKEN_PH) token_out = (int *)(intptr_t)a[1];
+      else if (a[0] == EGL_SYMBIAN_SHARE_TOKEN_PH && sizeof(void *) == sizeof(EGLint)) token_out = (int *)(intptr_t)a[1];
       else {
          _eglError(EGL_BAD_PARAMETER, "eglCreateImageKHR(SVGA share): unknown attribute");
          return NULL;
@@ -832,7 +834,9 @@ sym_create_image(_EGLDisplay *disp, _EGLContext *ctx, EGLenum target, EGLClientB
    (void)ctx;
 #ifdef GALLIUM_SVGA
    if (target == EGL_SYMBIAN_SVGA_SHARE_PH && dpy && dpy->vmw_fd >= 0)
-      return sym_create_svga_share_image(disp, buffer, attr_list);
+      return sym_create_svga_share_image(disp, buffer, NULL, attr_list);
+   if (target == EGL_SYMBIAN_SVGA_EXPORT_PH && dpy && dpy->vmw_fd >= 0)
+      return sym_create_svga_share_image(disp, NULL, (int *)buffer, attr_list);
 #endif
    if (target == EGL_NATIVE_PIXMAP_KHR && dpy && dpy->fd >= 0)
       return sym_create_sgimage_image(disp, buffer, attr_list);
