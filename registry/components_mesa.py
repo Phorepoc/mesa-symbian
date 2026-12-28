@@ -11,6 +11,7 @@ _REST = ("libgallium", "libgalliumvl_stub", "libglsl", "libglcpp", "libglsl_util
 
 EXTEND = {
     "phgl": dict(
+        def_gaps=False,     # with these archives every function of the library is there; a missing one stops the build
         arm_archives=[f".mesa-build/arm/{a}.a" for a in _COMMON + ("liblima", "libpanfrost_shared") + _REST],
         x32_archives=[f".mesa-build/x32/{a}.a" for a in _COMMON + ("libsvga", "libsvgadrm") + _REST],
         # the 64-bit builds (the pdk takes <arch>_archives over x32_archives): the same two driver sets
