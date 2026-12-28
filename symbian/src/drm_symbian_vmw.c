@@ -440,7 +440,7 @@ do_gb_surface_create(const struct drm_vmw_gb_surface_create_req *rq, uint32_t fl
 }
 
 /* DRM_VMW_GB_SURFACE_REF_EXT (vmwgfx_surface.c vmw_gb_surface_reference_ext_ioctl): here the "handle" is a share token (WINSYS_HANDLE_TYPE_SHARED;
- * hildon-port.md 7.47), resolved through the kernel's share table. The surface stays the exporter's: it is already bound to its backup MOB in
+ * docs/porting.md of hildon-desktop), resolved through the kernel's share table. The surface stays the exporter's: it is already bound to its backup MOB in
  * the exporter's pool, so the importer gets no buffer (buffer_handle invalid, the GPU-only use the import is for). Its UNREF lands outside this
  * process's surface ids and destroys nothing (do_unref_surface). */
 static int

@@ -727,7 +727,7 @@ static const EGLint sym_mem_attr_tag[] = {EGL_NONE};
 static int sym_range_add(int prime, uint32_t off, uint32_t size);
 
 #ifdef GALLIUM_SVGA
-/* 7.47: GPU surface sharing between processes on the SVGA3D device (hildon-port.md 7.43 / 7.47), OURS:
+/* 7.47: GPU surface sharing between processes on the SVGA3D device (docs/porting.md of hildon-desktop), OURS:
  *   eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_SYMBIAN_SVGA_SHARE_PH, NULL, {EGL_WIDTH, w, EGL_HEIGHT, h,
  *                     EGL_SYMBIAN_SHARE_TOKEN_PH, (EGLint)&token, EGL_NONE})
  *     = a NEW BGRA8 2D texture (render target + sampler), exported through the kernel's share table; the token is written to *token
